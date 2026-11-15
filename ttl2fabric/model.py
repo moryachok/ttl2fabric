@@ -70,6 +70,7 @@ class PropertyOrigin(str, Enum):
     DATA = "data"  # owl:DatatypeProperty in the input
     FOREIGN_KEY = "fk"  # FK column taken from an object property joinCondition
     UNMAPPED = "unmapped"  # physical column not described by the input TTL
+    KEY = "key"  # primaryKey part that is not a data property of the class, bound to its physical column
 
 
 @dataclass
@@ -90,13 +91,18 @@ class Entity:
     source_iri: str
     table_name: str  # physical table name, e.g. customer__t
     schema: Optional[str]  # physical schema, e.g. bronze (None for schema-less lakehouses)
-    key_property: str  # property name of the entity key
+    key_properties: list[str]  # property name(s) of the entity key (composite keys have >1)
     description: Optional[str]
     synonyms: list[str]
     annotations: dict[str, str]
     properties: list[Property] = field(default_factory=list)
     # Physical columns needed by relationships but not exposed as entity properties: (column, data_type)
     hidden_columns: list[tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def key_property(self) -> str:
+        """The (sole) key property name, for call sites that only support a single-column key."""
+        return self.key_properties[0]
 
     def property_by_name(self, name: str) -> Optional[Property]:
         return next((p for p in self.properties if p.name == name), None)
@@ -159,7 +165,6 @@ class Reason(str, Enum):
     TABLE_AMBIGUOUS = "TABLE_AMBIGUOUS"
     TABLE_SCHEMA_UNREADABLE = "TABLE_SCHEMA_UNREADABLE"
     KEY_NOT_DEFINED = "KEY_NOT_DEFINED"
-    COMPOSITE_KEY_UNSUPPORTED = "COMPOSITE_KEY_UNSUPPORTED"
     KEY_PROPERTY_NOT_FOUND = "KEY_PROPERTY_NOT_FOUND"
     KEY_COLUMN_UNRESOLVED = "KEY_COLUMN_UNRESOLVED"
     KEY_TYPE_UNSUPPORTED = "KEY_TYPE_UNSUPPORTED"
@@ -186,6 +191,7 @@ class Reason(str, Enum):
     TARGET_COLUMN_NOT_KEY = "TARGET_COLUMN_NOT_KEY"
     FK_TYPE_MISMATCH = "FK_TYPE_MISMATCH"
     DUPLICATE_RELATIONSHIP_PAIR = "DUPLICATE_RELATIONSHIP_PAIR"
+    COMPOSITE_KEY_UNSUPPORTED = "COMPOSITE_KEY_UNSUPPORTED"  # target has a composite key; not joinable
 
 
 @dataclass

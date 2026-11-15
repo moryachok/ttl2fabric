@@ -78,9 +78,9 @@ def render_entity(onto: ResolvedOntology, e: Entity) -> list[str]:
         f"entity {tmdl_name(e.name)}",
         f"\tlineageTag: {lineage_tag(onto.name, 'entity', e.name)}",
         f"\tbackingTable: {tmdl_name(e.name)}",
-        f"\tkeyProperty: {tmdl_name(e.key_property)}",
-        "",
     ]
+    out += [f"\tkeyProperty: {tmdl_name(k)}" for k in e.key_properties]
+    out.append("")
     for p in sorted(e.properties, key=lambda p: p.name):
         out += _description(p.description, "\t")
         out += [

@@ -94,7 +94,7 @@ def write_reports(
             {
                 "name": e.name,
                 "table": f"{e.schema}.{e.table_name}",
-                "key": e.key_property,
+                "key": ", ".join(e.key_properties),
                 "properties": len(e.properties),
             }
             for e in onto.entities

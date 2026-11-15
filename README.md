@@ -52,7 +52,8 @@ The identity needs read access to the lakehouse (validation) and at least *Contr
 | Input TTL (annotation vocabulary is auto-detected) | Fabric Ontology v2 |
 |---|---|
 | `owl:Class` + `:physicalClassName "customer__t"` | entity type `Customer` backed by table `<schema>.customer__t` (DirectLake partition) |
-| `:primaryKey "Customer Key"` | `keyProperty: 'Customer Key'` (single key, must be string/int64) |
+| `:primaryKey "Customer Key"` | `keyProperty: 'Customer Key'` (each key part must be string/int64) |
+| `:primaryKey "Subscriber Key, Customer Product Id"` (composite) | one `keyProperty:` line per part, as Fabric's own `getDefinition` emits for a multi-column entity key |
 | `rdfs:comment`, `:synonyms "A; B"`, other class annotations | entity description, `synonym` lines, `annotation k = v` (+ `urn:custom:k` in TTL) |
 | `owl:DatatypeProperty` (`rdfs:label`, `:physicalDataPropertyName`, `rdfs:range`) | property named after the **label**, bound to the matching physical column; data type comes from the **table** (falls back to the xsd range) |
 | property `rdfs:comment` and metadata (`dataPropertyId`, `physicalDataPropertyName`, `sqlDataType`, `classification`, `synonyms`, `businessRule`, …) | property **Description** (`///` line) and **Additional metadata** (`annotation k = v` inside the property; `urn:custom:k` in TTL), as shown in Fabric's *Edit metadata* dialog |
@@ -411,7 +412,7 @@ checkpoints (via `pyarrow`).
 |---|---|---|
 | entity | `FILTERED_OUT` | Excluded by `--entities/--exclude-entities/--subject-areas` |
 | entity | `NO_PHYSICAL_TABLE` | Class has no `physicalClassName` (reference-only class) |
-| entity | `KEY_NOT_DEFINED` / `COMPOSITE_KEY_UNSUPPORTED` | No `primaryKey`, or a multi-column key |
+| entity | `KEY_NOT_DEFINED` | No `primaryKey` |
 | entity | `TABLE_NOT_FOUND` / `TABLE_CASE_MISMATCH` | Table missing (with `--skip-missing-tables`) / differs only by case (with `--case-sensitive`) |
 | entity | `TABLE_AMBIGUOUS` | Same table name in several schemas; pass `--schema` |
 | entity | `TABLE_SCHEMA_UNREADABLE` | Table found but its Delta log couldn't be read |
@@ -429,6 +430,7 @@ checkpoints (via `pyarrow`).
 | relationship | `FK_COLUMN_UNRESOLVED` | FK column missing / case mismatch / ambiguous on the source table |
 | relationship | `FK_TYPE_MISMATCH` | FK column type differs from the target key type |
 | relationship | `DUPLICATE_RELATIONSHIP_PAIR` | Dropped by `--one-relationship-per-pair` |
+| relationship | `COMPOSITE_KEY_UNSUPPORTED` | Target entity has a composite key; a relationship can only join one FK column to a single-column key |
 
 Findings (`findings.csv → code`): `UNRESOLVED_TABLE`, `UNRESOLVED_TABLE_SCHEMA`, `UNRESOLVED_COLUMN`,
 `UNRESOLVED_FK_COLUMN` (these block deploy), `TABLE_CASE_RESOLVED`, `COLUMN_CASE_RESOLVED`, `COLUMN_FUZZY_RESOLVED`,
@@ -443,7 +445,9 @@ Findings (`findings.csv → code`): `UNRESOLVED_TABLE`, `UNRESOLVED_TABLE_SCHEMA
 - Not yet confirmed against a live `createItem` for large models: whether v2 accepts several relationships
   between the same two entities (`--one-relationship-per-pair` avoids it), self-relationships (skipped by default),
   entity names with spaces (`--entity-naming label`), and non-string/int64 keys (skipped by default).
-- Composite keys aren't supported. Add a single surrogate key column to the table and set `primaryKey` to it.
+- Composite keys are emitted as multiple `keyProperty` lines (verified against an entity created in the Fabric UI).
+  Every key part must be string/int64 (date parts such as `Aggregate Date` need `--allow-any-key-type`), and an
+  entity with a composite key can be the source of relationships but not their target.
 - Physical columns must be in a managed Delta table in a lakehouse. Column mapping (names with spaces) is fine,
   and the tool always uses logical column names.
 - Enumerations and business terms in the TTL are reported but not converted.

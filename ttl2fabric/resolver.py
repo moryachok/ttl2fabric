@@ -225,14 +225,6 @@ class _Resolver:
             if not cls.primary_key:
                 self.skip_entity(cls, ename, Reason.KEY_NOT_DEFINED, "class has no primaryKey annotation")
                 continue
-            if len(cls.primary_key) > 1:
-                self.skip_entity(
-                    cls,
-                    ename,
-                    Reason.COMPOSITE_KEY_UNSUPPORTED,
-                    f"composite key ({', '.join(cls.primary_key)}); add a single surrogate key column",
-                )
-                continue
             if ename.casefold() in taken:
                 self.skip_entity(cls, ename, Reason.DUPLICATE_ENTITY_NAME, f"another class already maps to {ename!r}")
                 continue
@@ -360,28 +352,37 @@ class _Resolver:
             )
             self.dp_of[(ename, dp.label)] = dp
 
-        key_label = cls.primary_key[0]
-        key = next((p for p in props if p.name.casefold() == key_label.casefold()), None)
-        if key is None:
-            was_skipped = any(
+        keys: list[Property] = []
+        for key_label in cls.primary_key:
+            key = next((p for p in props if p.name.casefold() == key_label.casefold()), None)
+            was_skipped = key is None and any(
                 s.kind == Kind.PROPERTY and s.entity == ename and s.name.casefold() == key_label.casefold()
                 for s in self.skips
             )
-            if was_skipped:
-                self.skip_entity(cls, ename, Reason.KEY_COLUMN_UNRESOLVED, f"key property {key_label!r} could not be bound")
-            else:
+            if key is None and not was_skipped:
+                key = self.bind_key_column(ename, key_label, props, columns)
+            if key is None:
+                if was_skipped:
+                    self.skip_entity(
+                        cls, ename, Reason.KEY_COLUMN_UNRESOLVED, f"key property {key_label!r} could not be bound"
+                    )
+                else:
+                    self.skip_entity(
+                        cls,
+                        ename,
+                        Reason.KEY_PROPERTY_NOT_FOUND,
+                        f"primaryKey {key_label!r} is neither a data property of the class nor a column of {schema}.{table}",
+                    )
+                return None
+            if key.data_type not in KEY_TYPES and not self.o.allow_any_key_type:
                 self.skip_entity(
-                    cls, ename, Reason.KEY_PROPERTY_NOT_FOUND, f"primaryKey {key_label!r} is not a data property of the class"
+                    cls,
+                    ename,
+                    Reason.KEY_TYPE_UNSUPPORTED,
+                    f"key {key.name!r} has type {key.data_type}; must be string or int64 (or use --allow-any-key-type)",
                 )
-            return None
-        if key.data_type not in KEY_TYPES and not self.o.allow_any_key_type:
-            self.skip_entity(
-                cls,
-                ename,
-                Reason.KEY_TYPE_UNSUPPORTED,
-                f"key {key.name!r} has type {key.data_type}; must be string or int64 (or use --allow-any-key-type)",
-            )
-            return None
+                return None
+            keys.append(key)
         annotations = self.clean_annotations({"label": cls.label, **cls.annotations})
         return Entity(
             name=ename,
@@ -389,12 +390,34 @@ class _Resolver:
             source_iri=cls.iri,
             table_name=table,
             schema=schema,
-            key_property=key.name,
+            key_properties=[key.name for key in keys],
             description=cls.comment,
             synonyms=cls.synonyms,
             annotations=annotations,
             properties=props,
         )
+
+    def bind_key_column(
+        self, ename: str, key_label: str, props: list[Property], columns: Optional[list[Column]]
+    ) -> Optional[Property]:
+        """Bind a primaryKey part that is not a data property (typically an FK or grain column) to its column."""
+        if columns is None:
+            column, dtype = key_label, "string"
+        else:
+            m = match_column([key_label], columns, self.o.case_sensitive, self.o.fuzzy_columns)
+            dtype = delta_to_tmdl(m.column.type) if m.ok else None
+            if dtype is None:
+                return None
+            if m.status != "exact":
+                self.find(f"COLUMN_{m.status.upper()}_RESOLVED", Kind.PROPERTY, ename, key_label, m.detail)
+            column = m.column.name
+        owner = next((p for p in props if p.column == column), None)
+        if owner is not None:
+            return owner
+        key = Property(key_label, column, dtype, PropertyOrigin.KEY)
+        props.append(key)
+        self.find("KEY_PROPERTY_ADDED", Kind.PROPERTY, ename, key_label, f"primaryKey part bound to column {column!r}")
+        return key
 
     def clean_annotations(self, annotations: dict[str, str]) -> dict[str, str]:
         excluded = {k.casefold() for k in self.o.annotation_exclude}
@@ -458,6 +481,13 @@ class _Resolver:
                 rskip(
                     Reason.TARGET_ENTITY_SKIPPED,
                     f"target {tgt_cls.local_name} not created ({self.entity_skip_reason.get(op.range_iri, 'skipped')})",
+                )
+                continue
+            if len(tgt_e.key_properties) > 1:
+                rskip(
+                    Reason.COMPOSITE_KEY_UNSUPPORTED,
+                    f"target {tgt_e.name} has a composite key ({', '.join(tgt_e.key_properties)}); "
+                    "relationships can only join to a single-column key",
                 )
                 continue
             if src_e is tgt_e and not self.o.allow_self_relationships:
@@ -596,7 +626,11 @@ class _Resolver:
         return m.column.name, dtype, name
 
     def attach_fk(self, src_e: Entity, column: str, dtype: str, name: str, metadata=(None, None)) -> None:
-        if src_e.property_by_column(column) is not None or any(c == column for c, _ in src_e.hidden_columns):
+        existing = src_e.property_by_column(column)
+        if existing is not None and existing.origin == PropertyOrigin.KEY and not existing.description:
+            existing.description, annotations = metadata
+            existing.annotations = annotations or {}
+        if existing is not None or any(c == column for c, _ in src_e.hidden_columns):
             return
         if not self.o.fk_properties:
             src_e.hidden_columns.append((column, dtype))
@@ -647,7 +681,11 @@ class _Resolver:
                 tgt_cls = classes.get(op.range_iri or "")
                 tgt_e = self.by_iri.get(op.range_iri or "")
                 target = tgt_e.name if tgt_e else (tgt_cls.local_name if tgt_cls else "?")
-                target_col = tgt_e.key_property if tgt_e else (tgt_cls.primary_key[0] if tgt_cls and tgt_cls.primary_key else "?")
+                target_col = (
+                    ", ".join(tgt_e.key_properties)
+                    if tgt_e
+                    else (tgt_cls.primary_key[0] if tgt_cls and tgt_cls.primary_key else "?")
+                )
                 name = self.phys_label.get(fk.casefold()) or humanize(fk, self.acronyms)
                 self.attach_fk(src_e, mc.column.name, dtype, name, self.fk_metadata(op, fk, target, target_col))
 
@@ -672,9 +710,10 @@ class _Resolver:
 
     def final_checks(self) -> None:
         for e in self.entities:
-            key = e.property_by_name(e.key_property)
-            assert key is not None, f"missing key on {e.name}"
-            assert self.o.allow_any_key_type or key.data_type in KEY_TYPES, f"invalid key type on {e.name}"
+            for key_name in e.key_properties:
+                key = e.property_by_name(key_name)
+                assert key is not None, f"missing key {key_name!r} on {e.name}"
+                assert self.o.allow_any_key_type or key.data_type in KEY_TYPES, f"invalid key type on {e.name}"
             names = Counter(p.name.casefold() for p in e.properties)
             dup = [n for n, c in names.items() if c > 1]
             assert not dup, f"duplicate property names on {e.name}: {dup}"

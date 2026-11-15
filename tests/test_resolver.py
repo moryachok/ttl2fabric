@@ -27,7 +27,7 @@ def test_unverified_conversion_binds_from_ttl(run, null_catalog):
     assert not res.verified
     names = {e.name for e in res.ontology.entities}
     assert names == {"Customer", "Address", "FinancialAccount"}
-    assert {s.reason for s in skips(res, Kind.ENTITY)} == {Reason.NO_PHYSICAL_TABLE, Reason.COMPOSITE_KEY_UNSUPPORTED}
+    assert {s.reason for s in skips(res, Kind.ENTITY)} == {Reason.NO_PHYSICAL_TABLE, Reason.KEY_TYPE_UNSUPPORTED}
     customer = res.ontology.entity("Customer")
     assert customer.schema == "dbo" and customer.table_name == "customer__t"
     assert customer.property_by_name("Open Date").column == "Open Date"
@@ -216,3 +216,55 @@ def test_property_metadata_opt_out_and_exclude(run):
     customer = res.ontology.entity("Customer")
     assert "sqlDataType" not in customer.property_by_name("Customer Key").annotations
     assert "classId" not in customer.annotations and "subjectArea" in customer.annotations
+
+
+COMPOSITE_TTL = """
+@prefix : <http://example.com/ontology/test#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+:physicalClassName a owl:AnnotationProperty .
+:Customer a owl:Class ; rdfs:label "Customer"@en ;
+    :physicalClassName "customer__t" ; :primaryKey "Customer Key" .
+:CustomerProduct a owl:Class ; rdfs:label "Customer Product"@en ;
+    :physicalClassName "customerproduct__t" ; :primaryKey "Customer Key, Product Id" .
+
+:Customer_CustomerKey a owl:DatatypeProperty ; rdfs:label "Customer Key"@en ;
+    rdfs:domain :Customer ; rdfs:range xsd:string ; :physicalDataPropertyName "customerKey" .
+:Customer_FavoriteProductId a owl:DatatypeProperty ; rdfs:label "Favorite Product Id"@en ;
+    rdfs:domain :Customer ; rdfs:range xsd:string ; :physicalDataPropertyName "favoriteProductId" .
+:CustomerProduct_ProductId a owl:DatatypeProperty ; rdfs:label "Product Id"@en ;
+    rdfs:domain :CustomerProduct ; rdfs:range xsd:string ; :physicalDataPropertyName "productId" .
+
+:CustomerProduct_HasCustomer_Customer a owl:ObjectProperty ;
+    rdfs:domain :CustomerProduct ; rdfs:range :Customer ;
+    :joinCondition "customerproduct__t.customerKey = customer__t.customerKey" .
+:Customer_HasFavorite_CustomerProduct a owl:ObjectProperty ;
+    rdfs:domain :Customer ; rdfs:range :CustomerProduct ;
+    :joinCondition "customer__t.favoriteProductId = customerproduct__t.productId" .
+"""
+
+
+def test_composite_key_entity_is_kept_but_not_a_relationship_target(tmp_path, lakehouse):
+    from ttl2fabric.catalog import NullCatalog
+    from ttl2fabric.emit_tmdl import render_definition
+    from ttl2fabric.parser import parse_ttl
+    from ttl2fabric.resolver import Options, resolve
+
+    ttl = tmp_path / "composite.ttl"
+    ttl.write_text(COMPOSITE_TTL, encoding="utf-8")
+    res = resolve(parse_ttl(str(ttl)), NullCatalog(lakehouse), Options(), "T")
+
+    cp = res.ontology.entity("CustomerProduct")
+    assert cp.key_properties == ["Customer Key", "Product Id"]
+    # 'Customer Key' is only an FK column in the TTL (no data property): bound as a key and described as an FK
+    key = cp.property_by_name("Customer Key")
+    assert key.origin == PropertyOrigin.KEY and key.description.startswith("Foreign key to Customer")
+    assert any(f.code == "KEY_PROPERTY_ADDED" for f in res.findings)
+    assert {r.name for r in res.ontology.relationships} == {"CustomerProductHasCustomer"}  # composite as source: ok
+    reasons = {s.name: s.reason for s in skips(res, Kind.RELATIONSHIP)}
+    assert reasons["CustomerHasFavorite"] == Reason.COMPOSITE_KEY_UNSUPPORTED  # composite as target: skipped
+
+    entity = "\n".join(render_definition(res.ontology, pinned_at="x")["entities/CustomerProduct.tmdl"])
+    assert "\tbackingTable: CustomerProduct\n\tkeyProperty: 'Customer Key'\n\tkeyProperty: 'Product Id'\n\n" in entity
