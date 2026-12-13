@@ -268,3 +268,23 @@ def test_composite_key_entity_is_kept_but_not_a_relationship_target(tmp_path, la
 
     entity = "\n".join(render_definition(res.ontology, pinned_at="x")["entities/CustomerProduct.tmdl"])
     assert "\tbackingTable: CustomerProduct\n\tkeyProperty: 'Customer Key'\n\tkeyProperty: 'Product Id'\n\n" in entity
+
+
+def test_composite_key_part_binds_to_physical_join_column(tmp_path):
+    import json
+
+    from ttl2fabric.catalog import FileCatalog
+    from ttl2fabric.parser import parse_ttl
+    from ttl2fabric.resolver import Options, resolve
+
+    ttl = tmp_path / "composite.ttl"
+    ttl.write_text(COMPOSITE_TTL, encoding="utf-8")
+    columns = [{"name": "customerKey", "type": "string"}, {"name": "productId", "type": "string"}]
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({"tables": [{"schema": "dbo", "name": "customerproduct__t", "columns": columns}]}))
+    opts = Options(schemas=["dbo"], skip_missing_tables=True, skip_missing_columns=True, case_sensitive=True)
+    res = resolve(parse_ttl(str(ttl)), FileCatalog(str(catalog)), opts, "T")
+
+    cp = res.ontology.entity("CustomerProduct")
+    # 'Customer Key' is no data property; its physical name comes from the class's own joinCondition
+    assert cp is not None and cp.property_by_name("Customer Key").column == "customerKey"

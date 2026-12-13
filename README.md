@@ -53,7 +53,7 @@ The identity needs read access to the lakehouse (validation) and at least *Contr
 |---|---|
 | `owl:Class` + `:physicalClassName "customer__t"` | entity type `Customer` backed by table `<schema>.customer__t` (DirectLake partition) |
 | `:primaryKey "Customer Key"` | `keyProperty: 'Customer Key'` (each key part must be string/int64) |
-| `:primaryKey "Subscriber Key, Customer Product Id"` (composite) | one `keyProperty:` line per part, as Fabric's own `getDefinition` emits for a multi-column entity key |
+| `:primaryKey "Subscriber Key, Customer Product Id"` (composite) | one `keyProperty:` line per part, as Fabric's own `getDefinition` emits for a multi-column entity key. A key part that isn't a data property of the class is bound to its column by label, or by the physical name from the class's own joinConditions (e.g. `subscriberdailyprofile__t.profileDate` for `Profile Date`) or a same-label data property of another class (`KEY_PROPERTY_ADDED` finding) |
 | `rdfs:comment`, `:synonyms "A; B"`, other class annotations | entity description, `synonym` lines, `annotation k = v` (+ `urn:custom:k` in TTL) |
 | `owl:DatatypeProperty` (`rdfs:label`, `:physicalDataPropertyName`, `rdfs:range`) | property named after the **label**, bound to the matching physical column; data type comes from the **table** (falls back to the xsd range) |
 | property `rdfs:comment` and metadata (`dataPropertyId`, `physicalDataPropertyName`, `sqlDataType`, `classification`, `synonyms`, `businessRule`, …) | property **Description** (`///` line) and **Additional metadata** (`annotation k = v` inside the property; `urn:custom:k` in TTL), as shown in Fabric's *Edit metadata* dialog |

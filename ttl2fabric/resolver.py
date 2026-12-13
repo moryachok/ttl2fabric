@@ -148,6 +148,15 @@ class _Resolver:
                 if dp.physical_name:
                     counter[dp.physical_name.casefold()][dp.label] += 1
         self.phys_label = {k: v.most_common(1)[0][0] for k, v in counter.items()}
+        # physical columns that joinConditions reference on each table (table casefold -> columns)
+        self.join_columns: dict[str, list[str]] = defaultdict(list)
+        for op in src.object_properties:
+            m = _JOIN.match(op.join_condition or "")
+            if m:
+                for table, column in ((m.group(1), m.group(2)), (m.group(3), m.group(4))):
+                    cols = self.join_columns[table.split(".")[-1].casefold()]
+                    if column not in cols:
+                        cols.append(column)
         self.entities: list[Entity] = []
         self.by_iri: dict[str, Entity] = {}
         self.columns: dict[str, Optional[list[Column]]] = {}
@@ -360,7 +369,7 @@ class _Resolver:
                 for s in self.skips
             )
             if key is None and not was_skipped:
-                key = self.bind_key_column(ename, key_label, props, columns)
+                key = self.bind_key_column(cls, ename, key_label, props, columns)
             if key is None:
                 if was_skipped:
                     self.skip_entity(
@@ -397,14 +406,38 @@ class _Resolver:
             properties=props,
         )
 
+    def key_physical_names(self, cls: SourceClass, key_label: str) -> list[str]:
+        """Physical names the TTL implies for a primaryKey label that is not a data property of the class.
+
+        First the class's own joinCondition columns whose label (or humanized name) is the key label,
+        e.g. 'subscriberdailyprofile__t.profileDate' for 'Profile Date'; then same-label data properties
+        of other classes, e.g. Subscriber.subscriberKey for 'Subscriber Key'.
+        """
+        wanted = key_label.casefold()
+        names = [
+            col
+            for col in self.join_columns.get((cls.physical_table or "").casefold(), [])
+            if (self.phys_label.get(col.casefold()) or humanize(col, self.acronyms)).casefold() == wanted
+        ]
+        others = Counter(
+            dp.physical_name
+            for c in self.src.classes.values()
+            for dp in c.data_properties
+            if dp.physical_name and dp.label.casefold() == wanted
+        )
+        names += [name for name, _ in others.most_common()]
+        return list(dict.fromkeys(names))
+
     def bind_key_column(
-        self, ename: str, key_label: str, props: list[Property], columns: Optional[list[Column]]
+        self, cls: SourceClass, ename: str, key_label: str, props: list[Property], columns: Optional[list[Column]]
     ) -> Optional[Property]:
         """Bind a primaryKey part that is not a data property (typically an FK or grain column) to its column."""
+        physical = self.key_physical_names(cls, key_label)
+        cands = [key_label, *physical] if self.o.column_naming == "label" else [*physical, key_label]
         if columns is None:
-            column, dtype = key_label, "string"
+            column, dtype = cands[0], "string"
         else:
-            m = match_column([key_label], columns, self.o.case_sensitive, self.o.fuzzy_columns)
+            m = match_column(cands, columns, self.o.case_sensitive, self.o.fuzzy_columns)
             dtype = delta_to_tmdl(m.column.type) if m.ok else None
             if dtype is None:
                 return None
